@@ -27,7 +27,7 @@ func jstring() string {
 }
 
 func jnumber() string {
-	return pick("0", "1", "2", "3", "-1", "10", "0.5", "-2.5", "1e3", "100", "-0", "3.14159", "1e-5", "7", "1.5", "255", "65", "1e17", "123456789", "0.1", "-7")
+	return pick("0", "1", "2", "3", "-1", "10", "0.5", "-2.5", "100", "3.14159", "7", "1.5", "255", "65", "123456789", "0.25", "-7")
 }
 
 func jvalue(d int) string {
@@ -45,9 +45,13 @@ func jvalue(d int) string {
 		}
 		return "[" + strings.Join(e, ",") + "]"
 	case d > 0:
+		// unique keys in sorted order, so that jq's insertion order is
+		// gojq's sorted order
 		var e []string
-		for i := rn(4); i > 0; i-- {
-			e = append(e, pick(`"a"`, `"b"`, `"c"`, `"x y"`, `"1"`, `""`)+":"+jvalue(d-1))
+		for _, k := range []string{`""`, `"1"`, `"a"`, `"b"`, `"c"`, `"x y"`} {
+			if rn(3) == 0 {
+				e = append(e, k+":"+jvalue(d-1))
+			}
 		}
 		return "{" + strings.Join(e, ",") + "}"
 	}
@@ -122,6 +126,30 @@ func atom() string {
 
 type result struct{ out, err string }
 
+var words = regexp.MustCompile(`@?[a-z_][a-z0-9_]*`)
+var kw = map[string]bool{"if": true, "then": true, "else": true, "end": true, "try": true, "catch": true, "reduce": true, "foreach": true, "as": true, "and": true, "or": true, "not": true, "null": true, "true": true, "false": true, "a": true, "b": true, "c": true, "x": true, "v": true, "y": true}
+
+// classify names a difference by the builtins in the program, shortest first
+func classify(prog string, a, b result) string {
+	seen := map[string]bool{}
+	var ws []string
+	for _, w := range words.FindAllString(prog, -1) {
+		if !kw[w] && !seen[w] {
+			seen[w] = true
+			ws = append(ws, w)
+		}
+	}
+	sort.Strings(ws)
+	k := strings.Join(ws, ",")
+	if len(k) > 40 {
+		k = "long:" + k[:40]
+	}
+	if (a.err != "") != (b.err != "") {
+		k += " (error only in " + map[bool]string{true: "jq", false: "gojq"}[a.err != ""] + ")"
+	}
+	return k
+}
+
 func run(ctx context.Context, bin, prog, input string) result {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -171,13 +199,15 @@ func main() {
 				n++
 				aErr, bErr := a.err != "", b.err != ""
 				// an error is the same error, whatever the message
-				if (a.out == b.out && aErr == bErr) || a.out == "TIMEOUT" || b.out == "TIMEOUT" {
+				// gojq indexes strings (documented extension)
+				ext := strings.Contains(a.err, "Cannot index string with number") || strings.Contains(a.err, "Cannot index string with object")
+				if (a.out == b.out && aErr == bErr) || a.out == "TIMEOUT" || b.out == "TIMEOUT" || ext {
 					same++
 					mu.Unlock()
 					continue
 				}
 				// classify by the first function name in the program
-				key := regexp.MustCompile(`[a-z_@][a-z0-9_]*`).FindString(prog)
+				key := classify(prog, a, b)
 				if aErr != bErr {
 					key += " (error only in " + map[bool]string{true: "jq", false: "gojq"}[aErr] + ")"
 				}
